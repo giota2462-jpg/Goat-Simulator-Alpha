@@ -1,0 +1,62 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: true
+
+      - name: Unzip Unity project
+        id: unzip
+        run: |
+          ZIP=$(ls *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then echo "No .zip file found in the repository root"; exit 1; fi
+          echo "Using $ZIP"
+          mkdir -p unity_project
+          unzip -q -o "$ZIP" -d unity_project
+          ASSETS=$(find unity_project -maxdepth 3 -type d -name Assets | head -n 1)
+          if [ -z "$ASSETS" ]; then echo "No Assets folder found inside the zip"; exit 1; fi
+          PROJ=$(dirname "$ASSETS")
+          echo "Unity project path: $PROJ"
+          echo "path=$PROJ" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Library
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.unzip.outputs.path }}/Library
+          key: Library-GoatSim-${{ hashFiles('*.zip') }}
+          restore-keys: Library-GoatSim-
+
+      - name: Build with Unity
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: ${{ steps.unzip.outputs.path }}
+          targetPlatform: Android
+          unityVersion: 2022.3.45f1
+          buildMethod: BuildScript.BuildAndroid
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GoatSim-APK
+          path: ${{ steps.unzip.outputs.path }}/build/Android/*.apk
