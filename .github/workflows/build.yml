@@ -1,62 +1,87 @@
-name: Build Android APK
+name: Build Android APK (Godot)
 
 on:
   push:
   workflow_dispatch:
 
+env:
+  GODOT_VERSION: "4.2.2"
+
 jobs:
   build:
-    name: Build APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: false
-          docker-images: false
-          swap-storage: true
-
-      - name: Unzip Unity project
+      - name: Unzip project
         id: unzip
         run: |
-          ZIP=$(ls *.zip 2>/dev/null | head -n 1)
-          if [ -z "$ZIP" ]; then echo "No .zip file found in the repository root"; exit 1; fi
+          ZIP=""
+          for z in *.zip; do
+            if unzip -l "$z" | grep -q "project.godot"; then ZIP="$z"; fi
+          done
+          if [ -z "$ZIP" ]; then echo "No Godot project zip (with project.godot) found in the repo root"; exit 1; fi
           echo "Using $ZIP"
-          mkdir -p unity_project
-          unzip -q -o "$ZIP" -d unity_project
-          ASSETS=$(find unity_project -maxdepth 3 -type d -name Assets | head -n 1)
-          if [ -z "$ASSETS" ]; then echo "No Assets folder found inside the zip"; exit 1; fi
-          PROJ=$(dirname "$ASSETS")
-          echo "Unity project path: $PROJ"
+          mkdir -p game
+          unzip -q -o "$ZIP" -d game
+          PG=$(find game -maxdepth 3 -name project.godot | head -n 1)
+          PROJ=$(dirname "$PG")
+          echo "Project path: $PROJ"
           echo "path=$PROJ" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Library
-        uses: actions/cache@v4
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
-          path: ${{ steps.unzip.outputs.path }}/Library
-          key: Library-GoatSim-${{ hashFiles('*.zip') }}
-          restore-keys: Library-GoatSim-
+          distribution: temurin
+          java-version: 17
 
-      - name: Build with Unity
-        uses: game-ci/unity-builder@v4
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-        with:
-          projectPath: ${{ steps.unzip.outputs.path }}
-          targetPlatform: Android
-          unityVersion: 2022.3.45f1
-          buildMethod: BuildScript.BuildAndroid
+      - name: Install Godot and export templates
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          wget -q "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          wget -q "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          sudo mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
+          sudo chmod +x /usr/local/bin/godot
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -d tpl
+          mv tpl/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+
+      - name: Setup Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "Android SDK: $SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "build-tools;34.0.0" "platforms;android-34" || true
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
+            -keystore "$HOME/debug.keystore" -storepass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          SETTINGS
+          sed -i 's/^ *//' "$HOME/.config/godot/editor_settings-4.tres"
+          cat "$HOME/.config/godot/editor_settings-4.tres"
+
+      - name: Import and export APK
+        working-directory: ${{ steps.unzip.outputs.path }}
+        run: |
+          godot --headless --editor --quit || true
+          mkdir -p build
+          godot --headless --export-debug "Android" build/GoatSim.apk
+          ls -la build
+          test -f build/GoatSim.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: GoatSim-APK
-          path: ${{ steps.unzip.outputs.path }}/build/Android/*.apk
+          path: ${{ steps.unzip.outputs.path }}/build/GoatSim.apk
